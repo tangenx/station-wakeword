@@ -98,7 +98,34 @@ jobs:
           : "${YAM_AUTHOR_KEY:?set the YAM_AUTHOR_KEY repo secret}"
           key="$RUNNER_TEMP/yam-author-key.pem"
           trap 'rm -f "$key"' EXIT
-          printf '%s\n' "$YAM_AUTHOR_KEY" | tr -d '\r' > "$key"
+          raw="$YAM_AUTHOR_KEY"
+          # Secrets are often pasted with literal \n, quotes or base64; accept
+          # those, but reject a public key with a clear message.
+          case "$raw" in
+            *"BEGIN PUBLIC KEY"*|ed25519:*)
+              echo "YAM_AUTHOR_KEY is a public key; store the private PKCS#8 PEM" >&2
+              exit 1
+              ;;
+          esac
+          case "$raw" in
+            *"-----BEGIN PRIVATE KEY-----"*) ;;
+            *)
+              if decoded=$(printf '%s' "$raw" | base64 -d 2>/dev/null) &&
+                printf '%s' "$decoded" | grep -q -- '-----BEGIN PRIVATE KEY-----'; then
+                raw="$decoded"
+              fi
+              ;;
+          esac
+          raw=${raw#\"}; raw=${raw%\"}
+          raw=${raw#\'}; raw=${raw%\'}
+          printf '%s\n' "$raw" \
+            | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' \
+            | awk '{gsub(/\\n/,"\n"); print}' \
+            | tr -d '\r' > "$key"
+          if ! grep -q -- '-----BEGIN PRIVATE KEY-----' "$key"; then
+            echo "YAM_AUTHOR_KEY is not a PKCS#8 PEM private key" >&2
+            exit 1
+          fi
           chmod 600 "$key"
           YAM_AUTHOR_KEY_FILE="$key" sh tools/publish.sh "$VERSION"
           # publish.sh leaves one artifact per target in dist; the GitHub
