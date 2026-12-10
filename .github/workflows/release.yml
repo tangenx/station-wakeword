@@ -12,6 +12,9 @@ on:
         description: "publish this version to the YAM registry (no GitHub release)"
         type: boolean
         default: false
+      platforms:
+        description: "space-separated targets for publish_registry (default: all)"
+        default: ""
 
 permissions:
   contents: write
@@ -93,6 +96,7 @@ jobs:
           YAM_VERSION: "0.2.2"
           YAM_PUBLISH_TOKEN: ${{ secrets.YAM_PUBLISH_TOKEN }}
           YAM_AUTHOR_KEY: ${{ secrets.YAM_AUTHOR_KEY }}
+          PLATFORMS: ${{ inputs.platforms }}
         run: |
           : "${YAM_PUBLISH_TOKEN:?set the YAM_PUBLISH_TOKEN repo secret}"
           : "${YAM_AUTHOR_KEY:?set the YAM_AUTHOR_KEY repo secret}"
@@ -128,7 +132,11 @@ jobs:
               f.write(match.group(0).strip() + "\n")
           PY
           chmod 600 "$key"
-          YAM_AUTHOR_KEY_FILE="$key" sh tools/publish.sh "$VERSION"
+          platforms=()
+          if [ -n "${PLATFORMS:-}" ]; then
+            read -r -a platforms <<< "$PLATFORMS"
+          fi
+          YAM_AUTHOR_KEY_FILE="$key" sh tools/publish.sh "$VERSION" "${platforms[@]}"
           # publish.sh leaves one artifact per target in dist; the GitHub
           # release stays the single universal .yampkg built by package.sh.
           rm -f dist/wakeword-"$VERSION"-*.yampkg

@@ -62,7 +62,8 @@ fi
 # Pack source with the release version.
 work="$root/.packwork"
 trap 'rm -rf "$work" 2>/dev/null || true' EXIT
-rm -rf "$work"; mkdir -p "$work"
+rm -rf "$work" 2>/dev/null || true
+mkdir -p "$work"
 sed "s/^version: .*/version: $VERSION/" yam.yaml > "$work/yam.yaml"
 cp -R dist "$work/dist"
 mkdir -p "$work/station"
@@ -111,10 +112,12 @@ for platform in $PLATFORMS; do
         --target "$platform" \
         --token "$YAM_PUBLISH_TOKEN" \
         --key /key.pem
-    # Prove the artifact installs before calling it published.
-    rm -rf "$work/smoke"
-    run_yam "$yam" --platform "$platform" --profiles /profiles --root /work/smoke install --yes "$artifact"
-    run_yam "$yam" --platform "$platform" --profiles /profiles --root /work/smoke doctor
+    # Prove the artifact installs before calling it published. The smoke root
+    # is per-target and per-run: yam runs as root in the container, so the
+    # host cannot remove the previous root-owned tree on the next iteration.
+    smoke="/work/smoke-$platform-$$"
+    run_yam "$yam" --platform "$platform" --profiles /profiles --root "$smoke" install --yes "$artifact"
+    run_yam "$yam" --platform "$platform" --profiles /profiles --root "$smoke" doctor
     cp "$work/wakeword-$VERSION-$platform.yampkg" "$root/dist/"
     echo "ok: $root/dist/wakeword-$VERSION-$platform.yampkg (installed and doctor clean)"
 done
