@@ -6,8 +6,12 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "version for a manual build (artifacts only, no release)"
+        description: "version for a manual build (artifacts, optional registry publish)"
         default: dev
+      publish_registry:
+        description: "publish this version to the YAM registry (no GitHub release)"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -19,6 +23,8 @@ jobs:
       # v0.1.0 -> 0.1.0: yam and the registry expect bare semver, release
       # files are named after the tag.
       VERSION: ${{ inputs.version || github.ref_name }}
+      # package.sh and tools/publish.sh must use the same yam toolchain.
+      YAM_VERSION: "0.2.2"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -46,6 +52,18 @@ jobs:
       # under Docker qemu; this registers qemu-user-static for x86 runners.
       - uses: docker/setup-qemu-action@v3
 
+      # yam-publish ships as a static aarch64 musl binary; downloading it is
+      # much faster than tools/publish.sh's cargo fallback. package.sh fetches
+      # the matching yam CLI and platform profiles.
+      - name: Fetch yam-publish
+        if: startsWith(github.ref, 'refs/tags/') || inputs.publish_registry
+        run: |
+          mkdir -p tools/yam
+          bin="tools/yam/yam-publish-$YAM_VERSION-aarch64-unknown-linux-musl"
+          curl -fsSL -o "$bin" \
+            "https://github.com/nyakokitsu/yam/releases/download/yam-v$YAM_VERSION/yam-publish-aarch64-unknown-linux-musl"
+          chmod +x "$bin"
+
       - name: Package (.yampkg + install bundle)
         run: |
           VERSION="${VERSION#v}"
@@ -58,6 +76,30 @@ jobs:
           path: |
             dist/wakeword-*.yampkg
             dist/wakeword-*.tar.gz
+
+      # The registry takes one signed artifact per target; name+version+target
+      # is immutable, so a rerun of the same tag must bump the version.
+      # Publishing before the GitHub release makes a failed upload block it.
+      # workflow_dispatch with publish_registry=true republishes without a
+      # GitHub release.
+      # Repo secrets: YAM_PUBLISH_TOKEN (registry profile) and YAM_AUTHOR_KEY
+      # (multiline PEM PKCS#8 Ed25519 namespace key).
+      - name: Publish to YAM registry
+        if: startsWith(github.ref, 'refs/tags/') || inputs.publish_registry
+        env:
+          YAM_PUBLISH_TOKEN: ${{ secrets.YAM_PUBLISH_TOKEN }}
+          YAM_AUTHOR_KEY: ${{ secrets.YAM_AUTHOR_KEY }}
+        run: |
+          : "${YAM_PUBLISH_TOKEN:?set the YAM_PUBLISH_TOKEN repo secret}"
+          : "${YAM_AUTHOR_KEY:?set the YAM_AUTHOR_KEY repo secret}"
+          key="$RUNNER_TEMP/yam-author-key.pem"
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$YAM_AUTHOR_KEY" | tr -d '\r' > "$key"
+          chmod 600 "$key"
+          YAM_AUTHOR_KEY_FILE="$key" sh tools/publish.sh "$VERSION"
+          # publish.sh leaves one artifact per target in dist; the GitHub
+          # release stays the single universal .yampkg built by package.sh.
+          rm -f dist/wakeword-"$VERSION"-*.yampkg
 
       - name: Publish release
         if: startsWith(github.ref, 'refs/tags/')
@@ -73,15 +115,17 @@ jobs:
 
             **YAM** (версия 0.2+, пакет `tangenx/wakeword`):
             ```sh
-            yam --platform <yandexmidi|bergamot|...> install --yes wakeword-${{ github.ref_name }}.yampkg
+            yam --platform <yandexmidi|bergamot|...> install tangenx/wakeword
             /etc/init.d/S97wakeword start
             ```
+            Вместо реестра можно поставить файл из релиза:
+            `yam --platform <yandexmidi|bergamot|...> install --yes wakeword-<версия>.yampkg`.
             Профили платформ — в `docs/PLATFORMS.md` репозитория YAM. Слова
             лежат в `/data/wakeword` и переживают переустановку пакета.
 
             **Скриптом** (ssh или adb):
             ```sh
-            tar -xzf wakeword-${{ github.ref_name }}.tar.gz && cd wakeword
+            tar -xzf wakeword-<версия>.tar.gz && cd wakeword
             STATION_IP=<ip станции> STATION_TRANSPORT=adb ./install.sh
             ```
 
