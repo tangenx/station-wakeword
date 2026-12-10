@@ -98,34 +98,35 @@ jobs:
           : "${YAM_AUTHOR_KEY:?set the YAM_AUTHOR_KEY repo secret}"
           key="$RUNNER_TEMP/yam-author-key.pem"
           trap 'rm -f "$key"' EXIT
-          raw="$YAM_AUTHOR_KEY"
-          # Secrets are often pasted with literal \n, quotes or base64; accept
-          # those, but reject a public key with a clear message.
-          case "$raw" in
-            *"BEGIN PUBLIC KEY"*|ed25519:*)
-              echo "YAM_AUTHOR_KEY is a public key; store the private PKCS#8 PEM" >&2
-              exit 1
-              ;;
-          esac
-          case "$raw" in
-            *"-----BEGIN PRIVATE KEY-----"*) ;;
-            *)
-              if decoded=$(printf '%s' "$raw" | base64 -d 2>/dev/null) &&
-                printf '%s' "$decoded" | grep -q -- '-----BEGIN PRIVATE KEY-----'; then
-                raw="$decoded"
-              fi
-              ;;
-          esac
-          raw=${raw#\"}; raw=${raw%\"}
-          raw=${raw#\'}; raw=${raw%\'}
-          printf '%s\n' "$raw" \
-            | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' \
-            | awk '{gsub(/\\n/,"\n"); print}' \
-            | tr -d '\r' > "$key"
-          if ! grep -q -- '-----BEGIN PRIVATE KEY-----' "$key"; then
-            echo "YAM_AUTHOR_KEY is not a PKCS#8 PEM private key" >&2
-            exit 1
-          fi
+          # Secrets are often pasted with literal \n, quotes, base64 or a
+          # "YAM_AUTHOR_KEY=" prefix; extract the PEM block from any of those.
+          # A public key is rejected with a clear message.
+          python3 - "$key" <<'PY'
+          import base64, os, re, sys
+
+          raw = os.environ["YAM_AUTHOR_KEY"]
+          if "-----BEGIN PRIVATE KEY-----" not in raw:
+              try:
+                  decoded = base64.b64decode(raw).decode()
+              except Exception:
+                  decoded = ""
+              if "-----BEGIN PRIVATE KEY-----" in decoded:
+                  raw = decoded
+
+          raw = raw.replace("\\n", "\n").replace("\r", "")
+          match = re.search(
+              r"-----BEGIN PRIVATE KEY-----.*?-----END PRIVATE KEY-----",
+              raw,
+              re.S,
+          )
+          if not match:
+              if "ed25519:" in raw or "BEGIN PUBLIC KEY" in raw:
+                  sys.exit("YAM_AUTHOR_KEY is a public key; store the private PKCS#8 PEM")
+              sys.exit("YAM_AUTHOR_KEY is not a PKCS#8 PEM private key")
+
+          with open(sys.argv[1], "w") as f:
+              f.write(match.group(0).strip() + "\n")
+          PY
           chmod 600 "$key"
           YAM_AUTHOR_KEY_FILE="$key" sh tools/publish.sh "$VERSION"
           # publish.sh leaves one artifact per target in dist; the GitHub
