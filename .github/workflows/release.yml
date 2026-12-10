@@ -23,8 +23,6 @@ jobs:
       # v0.1.0 -> 0.1.0: yam and the registry expect bare semver, release
       # files are named after the tag.
       VERSION: ${{ inputs.version || github.ref_name }}
-      # package.sh and tools/publish.sh must use the same yam toolchain.
-      YAM_VERSION: "0.2.2"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -52,17 +50,22 @@ jobs:
       # under Docker qemu; this registers qemu-user-static for x86 runners.
       - uses: docker/setup-qemu-action@v3
 
-      # yam-publish ships as a static aarch64 musl binary; downloading it is
-      # much faster than tools/publish.sh's cargo fallback. package.sh fetches
-      # the matching yam CLI and platform profiles.
-      - name: Fetch yam-publish
+      # yam/yam-publish ship as static aarch64 musl binaries; downloading them
+      # is much faster than tools/publish.sh's cargo fallback. package.sh
+      # fetches the 0.2.1 yam CLI (0.2.2 moved `pack` to yam-publish) and the
+      # platform profiles, which are identical in 0.2.1 and 0.2.2.
+      - name: Fetch yam registry tools
         if: startsWith(github.ref, 'refs/tags/') || inputs.publish_registry
+        env:
+          YAM_VERSION: "0.2.2"
         run: |
           mkdir -p tools/yam
-          bin="tools/yam/yam-publish-$YAM_VERSION-aarch64-unknown-linux-musl"
-          curl -fsSL -o "$bin" \
-            "https://github.com/nyakokitsu/yam/releases/download/yam-v$YAM_VERSION/yam-publish-aarch64-unknown-linux-musl"
-          chmod +x "$bin"
+          for tool in yam yam-publish; do
+            bin="tools/yam/$tool-$YAM_VERSION-aarch64-unknown-linux-musl"
+            curl -fsSL -o "$bin" \
+              "https://github.com/nyakokitsu/yam/releases/download/yam-v$YAM_VERSION/$tool-aarch64-unknown-linux-musl"
+            chmod +x "$bin"
+          done
 
       - name: Package (.yampkg + install bundle)
         run: |
@@ -87,6 +90,7 @@ jobs:
       - name: Publish to YAM registry
         if: startsWith(github.ref, 'refs/tags/') || inputs.publish_registry
         env:
+          YAM_VERSION: "0.2.2"
           YAM_PUBLISH_TOKEN: ${{ secrets.YAM_PUBLISH_TOKEN }}
           YAM_AUTHOR_KEY: ${{ secrets.YAM_AUTHOR_KEY }}
         run: |
